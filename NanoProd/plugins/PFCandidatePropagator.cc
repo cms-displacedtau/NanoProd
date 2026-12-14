@@ -74,7 +74,6 @@ public:
     ~PFCandidatePropagator(){};
 
 private:
-    PropagatorWithMaterial *forwardPropagatorECALpion_;
 
     static ReferenceCountingPointer<BoundCylinder> theBarrel_;
     static ReferenceCountingPointer<BoundDisk> thePositiveEndcap_;
@@ -118,8 +117,8 @@ void PFCandidatePropagator::produce(edm::Event& event, const edm::EventSetup& se
     bFieldHandle = setup.getHandle(idealMagneticFieldRecordToken_);
     const MagneticField* bField = bFieldHandle.product();
 
-    forwardPropagatorECALpion_ = new PropagatorWithMaterial(alongMomentum, 0.139 , bField, 6, false, -1, true); // pion mass
-    
+    PropagatorWithMaterial forwardPropagatorECALpion(alongMomentum, 0.139 , bField, 6, false, -1, true);
+
     const size_t pf_size = pfCands->size();
     std::vector <Float_t> v_eta_ecal(pf_size, -99);
     std::vector <Float_t> v_phi_ecal(pf_size, -99);
@@ -142,12 +141,12 @@ void PFCandidatePropagator::produce(edm::Event& event, const edm::EventSetup& se
         reco::TransientTrack pfTransientTrack(pfTrack, &(*bFieldHandle));
         if (pfTransientTrack.isValid()) {
             FreeTrajectoryState pfTSOS = pfTransientTrack.initialFreeState();
-            TrajectoryStateOnSurface stateAtECAL_ = forwardPropagatorECALpion_->propagate(pfTSOS, barrel());
+            TrajectoryStateOnSurface stateAtECAL_ = forwardPropagatorECALpion.propagate(pfTSOS, barrel());
             if (!stateAtECAL_.isValid() || (stateAtECAL_.isValid() && fabs(stateAtECAL_.globalPosition().eta()) > 1.479f)) {
                 if (the_pf.eta() > 0.) {
-                    stateAtECAL_ = forwardPropagatorECALpion_->propagate(pfTSOS, diskPlus());
+                    stateAtECAL_ = forwardPropagatorECALpion.propagate(pfTSOS, diskPlus());
                 } else {
-                    stateAtECAL_ = forwardPropagatorECALpion_->propagate(pfTSOS, diskMinus());
+                    stateAtECAL_ = forwardPropagatorECALpion.propagate(pfTSOS, diskMinus());
                 }
             }
             if (stateAtECAL_.isValid()) {  

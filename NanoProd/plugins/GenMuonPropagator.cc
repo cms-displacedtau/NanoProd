@@ -1,5 +1,15 @@
 /*
- * Add propagated coords to GEN level muons, only if coming from a stau -> tau decay or if running on a cosmics MC sample
+ * Add propagated coords to GEN level muons.
+ * The propagated coordinates are saved as edm::ValueMap<float> keyed on the input genParticle collection, so
+ * downstream modules (e.g. NanoAOD table producers) can attach them to the GEN muons.
+ * Muon trajectories are propagated to:
+ *   1. ECAL surface (barrel cylinder or endcap disks) [etaAtEcal, phiAtEcal]
+ *   2. MB2: Muon station 2, using standard PropagateToMuonSetup helper [propEtaAtMB2, propPhiAtMB2]
+ *   3. MB2: Muon station 2  using an explicit cylinder at r = 523.854 cm and an 
+             "along"/"opposite" propagator chosen to handle cosmics coming from outside CMS
+ *          [etaAtMB2, phiAtMB2, {x,y,z}AtMB2, {px,py,pz}AtMB2]
+ *
+ * The isCosmics flag only changes which propagator is used.
  */
 
 #include <memory>
@@ -33,6 +43,7 @@ constexpr float endcapRadius = 171.1f;      // fig 3.26, p81, ECAL TDR
 constexpr float endcapZ = 320.5f;           // fig 3.26, p81, ECAL TDR
 
 
+// ECAL barrel surface: cylinder of radius barrelRadius centred on the origin, bounded in z to [-barrelHalfLength, +barrelHalfLength].
 static BoundCylinder* initBarrel() {
   Surface::RotationType rot;  // unit rotation matrix
 
@@ -43,13 +54,13 @@ static BoundCylinder* initBarrel() {
       new SimpleCylinderBounds(barrelRadius - epsilon, barrelRadius + epsilon, -barrelHalfLength, barrelHalfLength));
 }
 
+// ECAL endcap disks
 static BoundDisk* initNegativeEcalEndcap() {
   Surface::RotationType rot;  // unit rotation matrix
   return new BoundDisk(Surface::PositionType(0, 0, -endcapZ), 
                        rot, 
                        new SimpleDiskBounds(0, endcapRadius, -epsilon, epsilon));
 }      
-
 static BoundDisk* initPositiveEcalEndcap() {
   Surface::RotationType rot;  // unit rotation matrix
   return new BoundDisk(Surface::PositionType(0, 0, endcapZ), 
@@ -90,12 +101,13 @@ private:
     void produce(edm::Event&, const edm::EventSetup&) override;
 
     const edm::EDGetTokenT<std::vector<reco::GenParticle>> genPartToken_;
+    // Standard muon-station propagation helper (cfg PSet "genMuPropagator2nd"), configured to extrapolate to the 2nd muon station.
     const PropagateToMuonSetup genSt2propSetup_;
+    // Propagators used for the explicit MB2-cylinder extrapolation: "along" follows the momentum direction, "opposite" goes against it.
     edm::ESGetToken<Propagator, TrackingComponentsRecord> propAlongToken_;
     edm::ESGetToken<Propagator, TrackingComponentsRecord> propOppositeToken_;
     bool isCosmics_;
-//     const edm::EDGetTokenT<std::vector<pat::Muon>> muonsToken_;
-    
+
     edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> const idealMagneticFieldRecordToken_;
 };
 
@@ -107,7 +119,6 @@ GenMuonPropagator::GenMuonPropagator(const edm::ParameterSet& cfg)
       propAlongToken_{esConsumes<Propagator, TrackingComponentsRecord>(cfg.getParameter<edm::ESInputTag>("propagatorAlong"))},
       propOppositeToken_{esConsumes<Propagator, TrackingComponentsRecord>(cfg.getParameter<edm::ESInputTag>("propagatorOpposite"))},
       isCosmics_(cfg.getParameter<bool>("isCosmics")),
-//       muonsToken_{consumes<std::vector<pat::Muon>>(  cfg.getParameter<edm::InputTag>("reco"))},
       idealMagneticFieldRecordToken_(esConsumes())
 {  
     if (!theBarrel_){
@@ -117,7 +128,8 @@ GenMuonPropagator::GenMuonPropagator(const edm::ParameterSet& cfg)
     }  
  
     produces<edm::ValueMap<float>>("etaAtEcal"); 
-    produces<edm::ValueMap<float>>("phiAtEcal"); 
+    produces<edm::ValueMap<float>>("phiAtEcal");
+    // state on the MB2 cylinder (along/opposite propagator)
     produces<edm::ValueMap<float>>("etaAtMB2"); 
     produces<edm::ValueMap<float>>("phiAtMB2"); 
     produces<edm::ValueMap<float>>("xAtMB2"); 
@@ -126,8 +138,10 @@ GenMuonPropagator::GenMuonPropagator(const edm::ParameterSet& cfg)
     produces<edm::ValueMap<float>>("pxAtMB2"); 
     produces<edm::ValueMap<float>>("pyAtMB2"); 
     produces<edm::ValueMap<float>>("pzAtMB2"); 
+    // position at MB2 from the standard PropagateToMuon helper
     produces<edm::ValueMap<float>>("propEtaAtMB2"); 
     produces<edm::ValueMap<float>>("propPhiAtMB2"); 
+    // starting point (GEN vertex) of the muon, useful to study cosmics
     produces<edm::ValueMap<float>>("initr"); 
     produces<edm::ValueMap<float>>("initz"); 
 }
@@ -136,18 +150,22 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
 
     edm::Handle<std::vector<reco::GenParticle>> genParticles;
     event.getByToken(genPartToken_, genParticles);
-   
+
     // Get magnetic field
     edm::ESHandle<MagneticField> bFieldHandle;
     bFieldHandle = setup.getHandle(idealMagneticFieldRecordToken_);
     const MagneticField* bField = bFieldHandle.product();
     
+    // propagator to the ECAL: follows the momentum direction, includes material effects,
+    // assumes the muon mass (0.1057 GeV).
     PropagatorWithMaterial forwardPropagatorECAL(alongMomentum, 0.1057, bField);
-
+    // Per-event setup of the MB2 helper and along/opposite propagators
     auto const genSt2prop = genSt2propSetup_.init(setup);
     auto const& propagatorAlong = setup.getData(propAlongToken_);
     auto const& propagatorOpposite = setup.getData(propOppositeToken_);
 
+    // one output entry per genParticle (ValueMaps must cover the whole collection),
+    // initialised to dummy values and only status-1 muons get overwritten below.
     const size_t genPart_size = genParticles->size();
     std::vector <Float_t> v_eta_ecal(genPart_size, -99);
     std::vector <Float_t> v_phi_ecal(genPart_size, -99);
@@ -164,6 +182,18 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
     std::vector <Float_t> v_init_r(genPart_size, -99);
     std::vector <Float_t> v_init_z(genPart_size, -99);
 
+    
+    // for the alternative way to propagate to MB2
+    // Target: a cylinder of radius radius_cyl (cm) centred on the beam axis.
+    // Cylinder::build makes an unbounded cylinder, so z_cyl does NOT limit the target
+    // surface; it is only used below to decide whether the start point is inside the volume.
+    const Surface::RotationType dummyRot;
+    // find back where I took these numbers from
+    float radius_cyl = 523.854; // should be the average MB2 radius 
+    float z_cyl = 659; 
+    Cylinder::CylinderPointer theTargetCylinder =
+      Cylinder::build(Surface::PositionType(0., 0., 0.), dummyRot, radius_cyl);
+
     for (size_t jgen = 0; jgen < genPart_size; jgen++) {
       
       const reco::GenParticle& genMu = genParticles->at(jgen);
@@ -171,9 +201,7 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
       int status = genMu.status();
       if (abs(pdgId) != 13 || status != 1) continue;
   
-//       std::cout << "genParticle \t\t\t\t\t\t\t\t " << genMu.eta() ;// << std::endl;
-//       std::cout << "\t " << genMu.phi() ;// << std::endl;
-//       std::cout << "\t " << genMu.pt() << std::endl;
+      // initial state of the muon
       math::XYZTLorentzVector p4 = genMu.p4();
       math::XYZPoint vertex = genMu.vertex();
       GlobalPoint vtxPos(vertex.x(), vertex.y(), vertex.z()); 
@@ -181,6 +209,7 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
                                        GlobalVector(p4.px(), p4.py(), p4.pz()),
                                        genMu.charge(), bField);
       
+      // propagate to ECAL surface: try barrel, if not valid try the appropriate endcap disk 
       TrajectoryStateOnSurface genStateAtECAL_ = forwardPropagatorECAL.propagate(initialState, barrel());
       if (!genStateAtECAL_.isValid() || fabs(genStateAtECAL_.globalPosition().eta()) > 1.479f) {
         if (genMu.eta() > 0.) {
@@ -194,35 +223,24 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
         v_phi_ecal[jgen] = genStateAtECAL_.globalPosition().phi();      
       }
 
+      // propagate to MB2: using predefined propagator 
+      // assumes the muon comes from the inner detector going outwards,
+      // so it is not expected to work well for cosmics entering from outside
       TrajectoryStateOnSurface genStateAtMB2 = genSt2prop.extrapolate(initialState);
       if (genStateAtMB2.isValid()){
         v_prop_eta_mb2[jgen] = genStateAtMB2.globalPosition().eta();
         v_prop_phi_mb2[jgen] = genStateAtMB2.globalPosition().phi(); 
       }
       
-      // alternative way
-      const Surface::RotationType dummyRot;
-      float radius_cyl = 523.854; //820.;
-      float z_cyl = 659; // 1500;
-      Cylinder::CylinderPointer theTargetCylinder =
-        Cylinder::build(Surface::PositionType(0., 0., 0.), dummyRot, radius_cyl);
-//       std::cout << "initial state: 	" << initialState.position().perp() ; // << std::endl;
-//       std::cout <<"\t " << initialState.position().z() ;// << std::endl;
-//       std::cout <<"\t " << initialState.position().eta() ;// << std::endl;
-//       std::cout <<"\t " << initialState.position().phi() ; // << std::endl;
-//       std::cout <<"\t " << initialState.momentum().eta() ;// << std::endl;
-//       std::cout <<"\t " << initialState.momentum().phi() << std::endl;
+      // alternative way to propagate to MB2
       v_init_r[jgen] = initialState.position().perp();
       v_init_z[jgen] = initialState.position().z(); 
   
-      bool isInsideInitial = 
-        initialState.position().perp() < radius_cyl && initialState.position().z() >= -z_cyl && initialState.position().z() <= z_cyl;
       bool isExternalToSurface = 
-        initialState.position().perp() > radius_cyl || initialState.position().z() >= -z_cyl || initialState.position().z() <= z_cyl;
+        initialState.position().perp() > radius_cyl || initialState.position().z() <= -z_cyl || initialState.position().z() >= z_cyl;
       bool isPointingTwrOrigin = 
         initialState.momentum().dot(GlobalVector(initialState.position().x(), initialState.position().y(), initialState.position().z())) < 0  ;
       
-//       const Propagator* selectedPropagator = isInsideInitial ? &propagatorAlong : &propagatorAlong;
       const Propagator* selectedPropagator = ((isExternalToSurface == isPointingTwrOrigin) || !isCosmics_ ) ? 
           &propagatorAlong : &propagatorOpposite ;
       TsosPath tsosPath = selectedPropagator->propagateWithPath(initialState, *theTargetCylinder);
@@ -231,14 +249,6 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
 //           return false;
       }
       else{
-//         std::cout << "tsos \t\t" <<
-//           tsosPath.first.globalPosition().perp() << "\t " <<
-//           tsosPath.first.globalPosition().z() << "\t " <<
-//           tsosPath.first.globalPosition().eta() << "\t " <<
-//           tsosPath.first.globalPosition().phi() << "\t " <<
-//           tsosPath.first.globalMomentum().eta() << "\t " <<
-//           tsosPath.first.globalMomentum().phi() << "\t " <<
-//           std::endl;
           v_eta_mb2[jgen] = tsosPath.first.globalPosition().eta();
           v_phi_mb2[jgen] = tsosPath.first.globalPosition().phi(); 
           v_x_mb2[jgen] = tsosPath.first.globalPosition().x();
@@ -248,16 +258,6 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
           v_py_mb2[jgen] = tsosPath.first.globalMomentum().y(); 
           v_pz_mb2[jgen] = tsosPath.first.globalMomentum().z(); 
       }
-//       if (genStateAtMB2.isValid()){
-//         std::cout << "original MB2:   " << 
-//           genStateAtMB2.globalPosition().perp() << "\t " <<
-//           genStateAtMB2.globalPosition().z() << "\t " <<
-//           genStateAtMB2.globalPosition().eta() << "\t " <<
-//           genStateAtMB2.globalPosition().phi() << "\t " <<
-//           genStateAtMB2.globalMomentum().eta() << "\t " <<
-//           genStateAtMB2.globalMomentum().phi() << "\t " <<
-//           std::endl;
-//       }
 //       if (checkFinalZ) {
 //           bool withinZRange = tsosPath.first.globalPosition().z() >= minZ &&
 //                               tsosPath.first.globalPosition().z() <= maxZ;
@@ -265,23 +265,6 @@ void GenMuonPropagator::produce(edm::Event& event, const edm::EventSetup& setup)
 //       }
     } // end loop on GenPart
     
-    // tmp loop on reco
-//     edm::Handle<std::vector<pat::Muon>> recoMuons;
-//     event.getByToken(muonsToken_, recoMuons);
-//     const size_t muons_size = recoMuons->size();
-//     for(size_t muIndex = 0; muIndex < muons_size; ++muIndex)
-//     {
-//       const auto& mu = recoMuons->at(muIndex);
-//         std::cout << "reco muon: \t\t\t\t\t\t\t\t   " << 
-//           mu.eta() << "\t " <<
-//           mu.phi() << "\t " <<
-//           mu.pt() << "\t " <<
-// //           mu.phi() << "\t " <<
-//           std::endl;
-//     }
-//         std::cout << "\t\t" <<
-//           std::endl;
-
     // now save muon coordinates at ECAL surface
     putValueMap(event, genParticles, v_eta_ecal, "etaAtEcal");
     putValueMap(event, genParticles, v_phi_ecal, "phiAtEcal");
