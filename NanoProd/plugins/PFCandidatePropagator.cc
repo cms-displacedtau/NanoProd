@@ -1,5 +1,5 @@
 /*
- * Add coordinates of PF candidates once their trajectory is propagated to the ECAL surface
+ * Add coordinates of PF candidates (|pdgID| == 211) once their trajectory is propagated to the ECAL surface
  */
 
 #include <memory>
@@ -28,43 +28,36 @@
 
 #include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
 
+#include "UtilsEcalSurface.h"
 
 #include <iostream>
 #include <fstream>
 #include <cstring>
 
 
-constexpr float epsilon = 0.001;
-/** Hard-wired numbers defining the surfaces on which the crystal front faces lie. */
-// https://github.com/cms-sw/cmssw/blob/6cad17bc389ac53d9b2193d99f5a76713a7a99f4/RecoEgamma/EgammaPhotonAlgos/src/ConversionTrackEcalImpactPoint.cc#L73-L82
-constexpr float barrelRadius = 129.f;       // p81, p50, ECAL TDR
-constexpr float barrelHalfLength = 270.9f;  // p81, p50, ECAL TDR
-constexpr float endcapRadius = 171.1f;      // fig 3.26, p81, ECAL TDR
-constexpr float endcapZ = 320.5f;           // fig 3.26, p81, ECAL TDR
-
-
+// ECAL surface to which we want to propagate the trajectory
 static BoundCylinder* initBarrel() {
   Surface::RotationType rot;  // unit rotation matrix
 
   return new Cylinder(
-      barrelRadius,
+      ecal_barrelRadius,
       Surface::PositionType(0, 0, 0),
       rot,
-      new SimpleCylinderBounds(barrelRadius - epsilon, barrelRadius + epsilon, -barrelHalfLength, barrelHalfLength));
+      new SimpleCylinderBounds(ecal_barrelRadius - epsilon, ecal_barrelRadius + epsilon, -ecal_barrelHalfLength, ecal_barrelHalfLength));
 }
 
 static BoundDisk* initNegativeEcalEndcap() {
   Surface::RotationType rot;  // unit rotation matrix
-  return new BoundDisk(Surface::PositionType(0, 0, -endcapZ), 
+  return new BoundDisk(Surface::PositionType(0, 0, -ecal_endcapZ), 
                        rot, 
-                       new SimpleDiskBounds(0, endcapRadius, -epsilon, epsilon));
+                       new SimpleDiskBounds(0, ecal_endcapRadius, -epsilon, epsilon));
 }      
 
 static BoundDisk* initPositiveEcalEndcap() {
   Surface::RotationType rot;  // unit rotation matrix
-  return new BoundDisk(Surface::PositionType(0, 0, endcapZ), 
+  return new BoundDisk(Surface::PositionType(0, 0, ecal_endcapZ), 
                        rot, 
-                       new SimpleDiskBounds(0, endcapRadius, -epsilon, epsilon));
+                       new SimpleDiskBounds(0, ecal_endcapRadius, -epsilon, epsilon));
 }      
 
 
