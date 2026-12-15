@@ -30,6 +30,39 @@ from PhysicsTools.PatAlgos.tools.puppiJetMETReclusteringTools import puppiAK4MET
 
 import os
 
+## DisTauTag ParticleNet model
+DISTAUTAG_GRAPH = "NanoProd/data/particlenet_v1_a27159734e304ea4b7f9e0042baa9e22.pb"
+## Copy used for local running
+DISTAUTAG_GRAPH_LOCAL = "/afs/cern.ch/work/f/fiorendi/private/displacedTaus/desy/LLStaus_Run2/Production/data/models/particlenet_v1_a27159734e304ea4b7f9e0042baa9e22.pb"
+
+## thanks claude
+## tested locally and on dry-run, not yet on a full submission
+def _resolve_graph_path(path, local_path=DISTAUTAG_GRAPH_LOCAL):
+    """Return the first existing location of the model file:
+      0. $DISTAUTAG_GRAPH_PATH, if set (manual override)
+      1. path, relative to the current directory      (crab job / running from $CMSSW_BASE/src)
+      2. its file name in the current directory        (file shipped with the crab job)
+      3. $CMSSW_BASE/src/<path>                        (local, from any directory)
+      4. local_path                                    (local copy on afs)
+    The crab locations come first, so a job never points to afs when the
+    model is shipped with it."""
+    file_name = os.path.basename(path)
+    candidates = [
+        os.environ.get("DISTAUTAG_GRAPH_PATH", ""),
+        path,
+        file_name,
+        os.path.join(os.environ.get("CMSSW_BASE", ""), "src", path) if os.environ.get("CMSSW_BASE") else "",
+        local_path,
+    ]
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            print(f"DisTauTag: using model {candidate}")
+            return candidate
+
+    fallback = os.path.join("data", file_name)
+    print(f"DisTauTag: WARNING model not found in {[c for c in candidates if c]}, using {fallback}")
+    return fallback
+
 def _load_propagation_setup(process):
     """Propagators, transient-track builder and tracking geometry needed by the
     custom propagation modules. Safe to call more than once."""
@@ -294,10 +327,7 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
 
     process.disTauTag = cms.EDProducer(
           "DisTauTag",
-          ## following line for crab submission
-          graphPath = cms.string(file_string),
-          ## following line for local tests
-#           graphPath = cms.string("/afs/cern.ch/work/f/fiorendi/private/displacedTaus/desy/LLStaus_Run2/Production/data/models/particlenet_v1_a27159734e304ea4b7f9e0042baa9e22.pb"),
+          graphPath = cms.string(_resolve_graph_path(DISTAUTAG_GRAPH)),        
           jets = process.jetTable.src,
           pfCandidates = cms.InputTag('packedPFCandidates'),
           save_inputs  = cms.bool(False)

@@ -8,7 +8,7 @@
 
 ## How to install
 ```sh
-git clone --recursive https://github.com/cms-tau-pog/NanoProd.git
+git clone --recursive https://github.com/cms-displacedtau/NanoProd.git
 ```
 
 ## Loading environment
@@ -32,15 +32,18 @@ Production should be run on the server that have the crab stageout area mounted 
    python RunKit/checkTasksConsistency.py NanoProd/crab/ERA/*.yaml
    python RunKit/checkDatasetExistance.py NanoProd/crab/ERA/*.yaml
    ```
-1. Modify output and other site-specific settings in `NanoProd/crab/overseer_cfg.yaml`. In particular fileds value "TODO" must be set:
+   These are not updated to run on post 2023 samples. To be done.
+   
+1. Modify output and other site-specific settings in `NanoProd/crab/overseer_**_cfg.yaml`. In particular fileds value "TODO" must be set:
    - params/outputs/crabOutput
    - params/outputs/finalOutput
    - htmlReport
+   For the mu+tau final state, running on JetMET data, use `overseer_ditau_mutau_cfg.yaml`.   
 
 1. Test that the code works locally (take one of the miniAOD files as an input). E.g.
    ```sh
    mkdir -p tmp && cd tmp
-   cmsEnv python3 $ANALYSIS_PATH/RunKit/nanoProdWrapper.py customise=NanoProd/NanoProd/customize.customize maxEvents=100 sampleType=mc era=Run3_2022 inputFiles=file:/eos/cms/store/group/phys_tau/kandroso/miniAOD/Run3_2022/TTtoLNu2Q.root writePSet=True keepIntermediateFiles=True 'output=nano.root;./output;../NanoProd/config/skim.yaml;skim;skim_failed'
+   cmsEnv python3 $ANALYSIS_PATH/RunKit/nanoProdWrapper.py customise=NanoProd/NanoProd/ccustomizeStau.customizeStau maxEvents=100 sampleType=mc era=Run3_2022 inputFiles=/store/mc/RunIII2024Summer24MiniAODv6/SMS-TStauStau_Par-ctau-100mm-MStau-300-mLSP-1_TuneCP5_13p6TeV_madgraphMLM-pythia8/MINIAODSIM/150X_mcRun3_2024_realistic_v2-v2/90000/01209fa8-15bc-4dde-8a93-4dc2e86f1079.root writePSet=True keepIntermediateFiles=True 'output=nano.root;./output;../NanoProd/config/skim.yaml;skim;skim_failed'
    cmsEnv $ANALYSIS_PATH/RunKit/crabJob.sh
    ```
    Check that output file `nano_0.root` is created correctly.
@@ -55,8 +58,8 @@ Production should be run on the server that have the crab stageout area mounted 
    ```
 
 1. Test a dryrun crab submission
-   ```sh
-   python RunKit/crabOverseer.py --work-area crab_test --cfg NanoProd/crab/overseer_cfg.yaml --no-loop NanoProd/crab/crab_test.yaml
+   ```sh 
+   python RunKit/crabOverseer.py --work-area crab_test --cfg NanoProd/crab/overseer_ditau_mutau_cfg.yaml --no-loop NanoProd/crab/crab_test_run3.yaml
    ```
    - If successful, the last line output to the terminal should be
      ```
@@ -77,7 +80,7 @@ Production should be run on the server that have the crab stageout area mounted 
 1. Submit tasks using `RunKit/crabOverseer.py` and monitor the process.
    It is recommended to run `crabOverseer` in `screen`.
    ```sh
-   python RunKit/crabOverseer.py --cfg NanoProd/crab/overseer_cfg.yaml NanoProd/crab/Run2_2018/FILE1.yaml NanoProd/crab/Run2_2018/FILE2.yaml ...
+   python RunKit/crabOverseer.py --cfg NanoProd/crab/overseer_ditau_mutau_cfg.yaml NanoProd/crab/Run3_StauStau/Run3_2024.yaml --work-area chs_ditau_mutau_v22
    ```
    - Use `NanoProd/crab/Run2_2018/*.yaml` to submit all the tasks
    - For more information about available command line arguments run `python3 RunKit/crabOverseer.py --help`
