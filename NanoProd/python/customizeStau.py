@@ -1,3 +1,15 @@
+'''
+NanoAOD customisation for the displaced-tau / long-lived stau analysis.
+To be used with cmsDriver --customise.
+It adds to the standard NanoAOD:
+  - CHS AK4 jets as the main jet collection, and score from the DisTauTag tagger
+  - DisMuon table (from slimmedDisplacedMuons) with ID variables, custom track isolation,
+    muon position at ECAL / MB2 and matched-segment info 
+  - PF and GEN candidates of AK4 jets (BTV customisation), with their position at ECAL
+  - GEN muons propagated to ECAL / MB2 (GenMuonPropagator)
+  - dilepton vertex tables (prompt muons, displaced muons, electrons), for material interactions studies
+'''
+
 import FWCore.ParameterSet.Config as cms
 from PhysicsTools.NanoAOD.common_cff import Var, CandVars
 from PhysicsTools.NanoAOD.nano_eras_cff import *
@@ -18,7 +30,26 @@ from PhysicsTools.PatAlgos.tools.puppiJetMETReclusteringTools import puppiAK4MET
 
 import os
 
+def _load_propagation_setup(process):
+    """Propagators, transient-track builder and tracking geometry needed by the
+    custom propagation modules. Safe to call more than once."""
+    process.load("Configuration.StandardSequences.Reconstruction_cff")
+    process.GlobalTrackingGeometryESProducer = cms.ESProducer("GlobalTrackingGeometryESProducer")
 
+def _muon_track_quality_vars():
+    """Muon ID inputs that fall back to the inner track (or -99) when the global track is
+    missing. Used both in the DisMuon table and to override the standard Muon table."""
+    return dict(
+        trkChi2      = Var("? globalTrack().isNonnull() ? globalTrack().normalizedChi2() : ? innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().normalizedChi2() : -99.",float,doc="Normalized Chi Square from either globalTrack or innerTrack "),
+        muonHits     = Var("? globalTrack().isNonnull() ? globalTrack().hitPattern().numberOfValidMuonHits() : ?  innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().hitPattern().numberOfValidMuonHits() :-99",float,doc="Number of valid Muon Hits from either globalTrack or innerTrack"),
+        pixelHits    = Var("? innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().hitPattern().numberOfValidPixelHits() : -99", float, doc="Number of valid pixel hits"),
+        positionChi2 = Var("combinedQuality().chi2LocalPosition", float, doc="chi2 Local Position"),
+        trkKink      = Var("combinedQuality().trkKink", float, doc="Track Kink"),
+        inTimeMuon   = Var("passed('InTimeMuon')",bool,doc="inTimeMuon ID"),
+    )
+
+
+## Use CHS AK4 jets (finalJets) as the main jet collection instead of PUPPI
 def customise_run3_jets(process):
     process.linkedObjects.jets="finalJets" 
     
@@ -39,8 +70,10 @@ def customise_run3_jets(process):
     return process
  
 
+## Displaced muons (table + custom isolation + MC matching) and DisTauTag on the jets.
 def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics = False) :
-    # Lost tracks
+
+    # Lost tracks, not used
 #     process.lostTrackTable = cms.EDProducer("SimpleCandidateFlatTableProducer",
 #         src = cms.InputTag("lostTracks"),
 #         #cut = cms.string(""),
@@ -54,17 +87,10 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
 #         )
 #     )
 
-#     from PhysicsTools.NanoAOD.custom_muon_cff import AddVariablesForMuon
-#     displacedMuonWithVariables = "displacedMuonWithVariables"
-#     setattr(proc, displacedMuonWithVariables, cms.EDProducer("MuonSpecialVariables",
-#                     muonSrc=cms.InputTag("slimmedDisplacedMuons"),
-#                     vertexSrc=cms.InputTag("offlineSlimmedPrimaryVertices"),
-#                     trkSrc=cms.InputTag("pfTracks"),
-#                     )
-#     )
-
-    ## unpack PF candidates and lost track, for isolation
+    ## unpack PF candidates and lost track, needed to compute the custom isolation
     process.load('PhysicsTools.PatAlgos.slimming.unpackedTracksAndVertices_cfi')
+    ## Collisions: propagate the global track inside-out.
+    ## Cosmics: use the standalone muon track and swap the propagator directions (outside-in).
     track_to_propagate = 'global'
     propAlongStr = 'SteppingHelixPropagatorAlong'
     propOppositeStr = 'SteppingHelixPropagatorOpposite'
@@ -73,12 +99,19 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
         propAlongStr = 'SteppingHelixPropagatorOpposite'
         propOppositeStr = 'SteppingHelixPropagatorAlong'
         
-    
-    process.load("Configuration.StandardSequences.Reconstruction_cff")
-    process.GlobalTrackingGeometryESProducer = cms.ESProducer("GlobalTrackingGeometryESProducer")
+    _load_propagation_setup(process)
+
+    ## inputTag for the producer and the table, so the ValueMaps are keyed on the
+    ## exact collection the table reads.
+    disMuonSrc = cms.InputTag("slimmedDisplacedMuons", "", "PAT")
+
+    ## call to producer that computes custom isolation.
+    ## it also adds info about the position (sum of coords) of matched segments for each muon
+    ## needed for cosmic studies and to identify fake duplicates.
+    ## also propagates muon traj to MB2 and save into nano
     process.disMuonIsolation = cms.EDProducer(
           "DisplacedMuonIsolation",
-          muons = cms.InputTag("slimmedDisplacedMuons", "", "PAT"),
+          muons = disMuonSrc,
           tracksForIso = cms.InputTag('unpackedTracksAndVertices'),
           beamSpot = cms.InputTag('offlineBeamSpot'),
           deltaZ = cms.untracked.double(0.5),
@@ -121,12 +154,13 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
     }
 
     process.disMuonTable = simplePATMuonFlatTableProducer.clone(
-        src = cms.InputTag("slimmedDisplacedMuons"),
+        src = disMuonSrc,
         name = cms.string("DisMuon"),
         doc = cms.string("Displaced Muon Collection"),
         singleton = cms.bool(False), # the number of entries is variable
         extension = cms.bool(False), # this is the main table
         variables = cms.PSet(CandVars,
+            **_muon_track_quality_vars(),   # trkChi2, muonHits, pixelHits, positionChi2, trkKink, inTimeMuon
             ptErr   = Var("bestTrack().ptError()", float, doc = "ptError of the muon track", precision=6),
             tunepRelPt = Var("tunePMuonBestTrack().pt/pt",float,doc="TuneP relative pt, tunePpt/pt",precision=6),
             dz = Var("dB('PVDZ')",float,doc="dz (with sign) wrt first PV, in cm",precision=10),
@@ -134,12 +168,7 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
             dxybs = Var("dB('BS2D')",float,doc="dxy (with sign) wrt the beam spot, in cm",precision=10),
             dxy = Var("dB('PV2D')",float,doc="dxy (with sign) wrt first PV, in cm",precision=10),
             dxyErr = Var("edB('PV2D')",float,doc="dxy uncertainty, in cm",precision=6),
-            trkChi2 = Var("? globalTrack().isNonnull() ? globalTrack().normalizedChi2() : ? innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().normalizedChi2() : -99.",float,doc="Normalized Chi Square from either globalTrack or innerTrack "),
-            muonHits = Var("? globalTrack().isNonnull() ? globalTrack().hitPattern().numberOfValidMuonHits() : ?  innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().hitPattern().numberOfValidMuonHits() :-99",float,doc="Number of valid Muon Hits from either globalTrack or innerTrack"),
-            pixelHits = Var("? innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().hitPattern().numberOfValidPixelHits() : -99", float, doc="Number of valid pixel hits"),
             validFraction = Var("? innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().validFraction() : -99", float, doc="Inner Track Valid Fraction"),
-            positionChi2 = Var("combinedQuality().chi2LocalPosition", float, doc="chi2 Local Position"),
-            trkKink = Var("combinedQuality().trkKink", float, doc="Track Kink"),
             ip3d = Var("abs(dB('PV3D'))",float,doc="3D impact parameter wrt first PV, in cm",precision=10),
             sip3d = Var("abs(dB('PV3D')/edB('PV3D'))",float,doc="3D impact parameter significance wrt first PV",precision=10),
             segmentComp   = Var("segmentCompatibility()", float, doc = "muon segment compatibility", precision=14), # keep higher precision since people have cuts with 3 digits on this
@@ -177,7 +206,6 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
             multiIsoId = Var("?passed('MultiIsoMedium')?2:passed('MultiIsoLoose')","uint8",doc="MultiIsoId from miniAOD selector (1=MultiIsoLoose, 2=MultiIsoMedium)"),
             puppiIsoId = Var("passed('PuppiIsoLoose')+passed('PuppiIsoMedium')+passed('PuppiIsoTight')", "uint8", doc="PuppiIsoId from miniAOD selector (1=Loose, 2=Medium, 3=Tight)"),
             triggerIdLoose = Var("passed('TriggerIdLoose')",bool,doc="TriggerIdLoose ID"),
-            inTimeMuon = Var("passed('InTimeMuon')",bool,doc="inTimeMuon ID"),
             timeAtIpInOut = Var("time().timeAtIpInOut()",float,doc="time from DT/CSC at IP, InOut hypothesis"),
             timeAtIpInOutErr = Var("time().timeAtIpInOutErr()",float,doc="unc on time from DT/CSC at IP, InOut hypothesis"),
             timeAtIpOutIn = Var("time().timeAtIpOutIn()",float,doc="time from DT/CSC at IP, OutIn hypothesis"),
@@ -196,24 +224,10 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
             pca_z = Var("? isStandAloneMuon ? standAloneMuon().referencePoint().z() : -999", float, doc = "z at the point of closest approch"),
             px   = Var("px()", float, doc = "px", precision=6),
             py   = Var("py()", float, doc = "py", precision=6),
-            
             outertrack_pt  = Var("? outerTrack().isNonnull() ? outerTrack().pt(): 0",  float, doc = "pt from the outer track"),
             outertrack_phi = Var("? outerTrack().isNonnull() ? outerTrack().phi(): 0", float, doc = "phi from the outer track"),
             outertrack_eta = Var("? outerTrack().isNonnull() ? outerTrack().eta(): 0", float, doc = "eta from the outer track"),
-
-            #Sim Variables
-#             simType = Var("? simType() ? simType() : -99",int,doc="simType"),
-#             simExtType = Var("? simExtType() ? simExtType() : -99",int,doc="simExtType"),
-#             simFlavour = Var("? simFlavour() ? simFlavour() : -99",int,doc="simFlavour"),
-#             simHeaviestMotherFlavour = Var(" ? simHeaviestMotherFlavour() ? simHeaviestMotherFlavour() : -99",int,doc="simHeaviestMotherFlavour"),
-#             simPdgId = Var("? simPdgId() ? simPdgId() : -99",int,doc="simPdgId"),
-#             simMotherPdgId = Var("? simMotherPdgId() ? simMotherPdgId() : -99",int,doc="simMotherPdgId"),
-# #             simBX = Var("? simBX() ? simBX() : -99",int,doc="simBX")
-#             simProdRho = Var("? simProdRho() ? simProdRho(): -99",float,doc="simProdRho"),
-#             simProdZ = Var("? simProdZ() ? simProdZ(): -99",float,doc="simProdZ"),
-#             simPt = Var("? simPt() ? simPt(): -99",float,doc="simPt"),
-#             simEta = Var("? simEta() ? simEta(): -99",float,doc="simEta"),
-#             simPhi = Var("? simPhi() ? simPhi(): -99",float,doc='simPhi'),
+            #Sim Variables, not available for displaced muons
         ),
     )
 
@@ -238,7 +252,7 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
             src     = process.disMuonTable.src,
             mcMap   = cms.InputTag("disMuonsMCMatchForTable"),
             objName = process.disMuonTable.name,
-            objType = cms.string("Muon"), #cms.string("Muon"),
+            objType = cms.string("Muon"), 
             branchName = cms.string("genPart"),
             docString = cms.string("MC matching to status==1 muons"),
         )
@@ -246,19 +260,10 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
         process.disMuonMCTask = cms.Task(process.disMuonsMCMatchForTable, process.disMuonMCTable)  
 
 
+    ## Standard muon table: add some ID inputs
     muonTableForID = muonTable.clone()
-    muonTableForID.variables.muonHits = Var("? globalTrack().isNonnull() ? globalTrack().hitPattern().numberOfValidMuonHits() : ?  innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().hitPattern().numberOfValidMuonHits() :-99",float,doc="Number of valid Muon Hits from either globalTrack or innerTrack")
-    muonTableForID.variables.pixelHits = Var("? innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().hitPattern().numberOfValidPixelHits() : -99", float, doc="Numbr of valid pixel hits")
-    muonTableForID.variables.trkChi2 = Var("? globalTrack().isNonnull() ? globalTrack().normalizedChi2() : ? innerTrack().isNonnull() && innerTrack().isAvailable() ? innerTrack().normalizedChi2() : -99",float,doc="Normalized Chi Square from either globalTrack or innerTrack ")
-    muonTableForID.variables.positionChi2 = Var("combinedQuality().chi2LocalPosition", float, doc="chi2 Local Position")
-    muonTableForID.variables.trkKink = Var("combinedQuality().trkKink", float, doc="Track Kink")
-    muonTableForID.variables.inTimeMuon = Var("passed('InTimeMuon')",bool,doc="inTimeMuon ID"),
-#     muonTableForID.variables.timeAtIpInOut = Var("time().timeAtIpInOut()",float,doc="time from DT/CSC at IP, InOut hypothesis"),
-#     muonTableForID.variables.timeAtIpInOutErr = Var("time().timeAtIpInOutErr()",float,doc="unc on time from DT/CSC at IP, InOut hypothesis"),
-#     muonTableForID.variables.timeAtIpOutIn = Var("time().timeAtIpOutIn()",float,doc="time from DT/CSC at IP, OutIn hypothesis"),
-#     muonTableForID.variables.timeAtIpOutInErr = Var("time().timeAtIpOutInErr()",float,doc="unc on time from DT/CSC at IP, OutIn hypothesis"),
-#     muonTableForID.variables.timeNDof = Var("time().nDof()",float,doc="number of measurements used in timing calculation")
-
+    for name, var in _muon_track_quality_vars().items():
+        setattr(muonTableForID.variables, name, var)
 #     muonTableForID.variables.simType = Var("? simType() ? simType() : -99",int,doc="simType")
 #     muonTableForID.variables.simExtType = Var("? simExtType() ? simExtType() : -99",int,doc="simExtType")
 #     muonTableForID.variables.simFlavour = Var("? simFlavour() ? simFlavour() : -99",int,doc="simFlavour")
@@ -271,13 +276,14 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
 #     muonTableForID.variables.simPt = Var("? simPt() ? simPt(): -99",float,doc="simPt")
 #     muonTableForID.variables.simEta = Var("? simEta() ? simEta(): -99",float,doc="simEta")
 #     muonTableForID.variables.simPhi = Var("? simPhi() ? simPhi(): -99",float,doc='simPhi')
-
     process.globalReplace("muonTable", muonTableForID)
 
+    ## GEN vertex position (displacement of the GEN particles)
     if isMC:     
         genParticleTable.variables.vertexRho      = Var("vertex.Rho"    , float)
         genParticleTable.variables.vertexR        = Var("vertex.R"      , float)
         
+    ## displaced-tau tagger on the AK4 jets
     file = "NanoProd/data/particlenet_v1_a27159734e304ea4b7f9e0042baa9e22.pb"
     if os.path.exists(file):
       file_string = file
@@ -288,11 +294,10 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
 
     process.disTauTag = cms.EDProducer(
           "DisTauTag",
-          ## following line for crab
+          ## following line for crab submission
           graphPath = cms.string(file_string),
-          ## following line for local
+          ## following line for local tests
 #           graphPath = cms.string("/afs/cern.ch/work/f/fiorendi/private/displacedTaus/desy/LLStaus_Run2/Production/data/models/particlenet_v1_a27159734e304ea4b7f9e0042baa9e22.pb"),
-###           graphPath = cms.string(os.getenv('CMSSW_BASE')+'/src/data/particlenet_v1_a27159734e304ea4b7f9e0042baa9e22.pb'),
           jets = process.jetTable.src,
           pfCandidates = cms.InputTag('packedPFCandidates'),
           save_inputs  = cms.bool(False)
@@ -303,13 +308,12 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
           "disTauTag_score1":     ExtVar("disTauTag:score1"       , float, doc = "Score 1"),
     }
     
-    # Create the task
     if useCHSJets:
       process.jetTable.externalVariables = process.jetTable.externalVariables.clone(**d_disTauTagVars)
     else:
-#       print ('adding disTau edproducer for PUPPI')
       process.jetPuppiTable.externalVariables = process.jetPuppiTable.externalVariables.clone(**d_disTauTagVars)
    
+    # Create the task
     process.custom_nanoaod_task = cms.Task(
        process.unpackedTracksAndVertices,
        process.disMuonIsolation,
@@ -317,7 +321,7 @@ def customize_process_and_associate(process, isMC, useCHSJets = True, isCosmics 
        process.disTauTag,
     )
     
-    # Associate the task 
+    # Associate the task to the schedule
     process.schedule.associate(process.custom_nanoaod_task)
     if isMC:
         process.custom_nanoaod_MC_task = cms.Task(
@@ -339,9 +343,7 @@ def customTrajPropagation(process, isMC, isCosmics):
     process.customizedPropagationTask = cms.Task()
     process.schedule.associate(process.customizedPropagationTask)
 
-#     from RecoMuon.DetLayers.muonDetLayerGeometry_cfi import *
-    process.load("Configuration.StandardSequences.Reconstruction_cff")
-    process.GlobalTrackingGeometryESProducer = cms.ESProducer("GlobalTrackingGeometryESProducer")
+    _load_propagation_setup(process)
     process.genMuonPropagation = cms.EDProducer(
           "GenMuonPropagator",
           src = process.btvGenTable.src,
@@ -360,12 +362,11 @@ def customTrajPropagation(process, isMC, isCosmics):
                 propagatorAny = cms.ESInputTag("", "SteppingHelixPropagatorAny"),
                 propagatorOpposite = cms.ESInputTag("", "SteppingHelixPropagatorOpposite")
           ),
-          ## tmp, to delete when nano production
+          ## Propagators for the explicit MB2-cylinder extrapolation (-> etaAtMB2, xAtMB2, ...).
           propagatorAlong = cms.ESInputTag("", "SteppingHelixPropagatorAlong"),
           propagatorAny = cms.ESInputTag("", "SteppingHelixPropagatorAny"),
           propagatorOpposite = cms.ESInputTag("", "SteppingHelixPropagatorOpposite"),
           isCosmics = cms.bool(isCosmics)
-#           reco = cms.InputTag("slimmedDisplacedMuons", "", "PAT"),
     )
     if isCosmics:  
         process.genMuonPropagation.genMuPropagator2nd.cosmicPropagationHypothesis = cms.bool(True)
@@ -395,6 +396,10 @@ def customTrajPropagation(process, isMC, isCosmics):
     return process
 
 
+## Position at the ECAL surface for the jet PF candidates. 
+## For MC, also for the GEN tau daughters
+## Requires BTVCustomNanoAODStaus (customConstituentsExtTable, btvGenTable) and must run
+## after customTrajPropagation, which resets btvGenTable.externalVariables.
 def customPFTrajPropagation(process, isMC):
 
     process.PFPropagationTask = cms.Task()
@@ -417,15 +422,6 @@ def customPFTrajPropagation(process, isMC):
         process.customizedPFGENPropagationTask = cms.Task()
         process.schedule.associate(process.customizedPFGENPropagationTask)
     
-#         process.genPFCandPropagation = cms.EDProducer(
-#               "GenPFPropagator",
-#               src = cms.InputTag("packedGenParticles"),
-#         )
-#         d_genPFCandVars = {
-#               "eta_at_ecal": ExtVar("genPFCandPropagation:etaAtEcal" , float, doc = "eta when PF traj propagated at ECAL surface"),
-#               "phi_at_ecal": ExtVar("genPFCandPropagation:phiAtEcal" , float, doc = "phi when PF traj propagated at ECAL surface"),
-#         }
-
         process.genPFCandPropagation = cms.EDProducer(
               "GenTauDauPropagator",
               src = process.btvGenTable.src,
@@ -442,6 +438,7 @@ def customPFTrajPropagation(process, isMC):
     return process
 
 
+## BTV customisation: store the PF (and, in MC, GEN) candidates of the AK4 jets.
 def BTVCustomNanoAODStaus(process, isMC):
     from PhysicsTools.NanoAOD.custom_btv_cff import addPFCands  
     addPFCands(process,False,True,False) ## only AK4 cands
@@ -461,6 +458,24 @@ def BTVCustomNanoAODStaus(process, isMC):
 
 
 ## add to the nanoAOD dedicated collections with the possible vertices between two leptons
+## three tables: di-muon (prompt), di-muon (displaced), di-electron
+def _dilepton_table_vars():
+    return cms.PSet(CandVars,
+        normChi2  = Var("userFloat('vtx_normChi2')", float, doc = "Vtx chi2 norm"),
+        vtx_x     = Var("userFloat('vtx_x')", float, doc = "Vtx position in x"),
+        vtx_y     = Var("userFloat('vtx_y')", float, doc = "Vtx position in y"),
+        vtx_z     = Var("userFloat('vtx_z')", float, doc = "Vtx position in z"),
+        vtx_lxy   = Var("userFloat('vtx_lxy')", float, doc = "Vtx 2d displacement from BS"),
+        l1_pt     = Var("userCand('l1').pt", float, doc = "pt of lepton 1"),
+        l1_eta    = Var("userCand('l1').eta", float, doc = "eta of lepton 1"),
+        l1_phi    = Var("userCand('l1').phi", float, doc = "phi of lepton 1"),
+        l1_charge = Var("userCand('l1').charge", int, doc = "charge of lepton 1"),
+        l2_pt     = Var("userCand('l2').pt", float, doc = "pt of lepton 2"),
+        l2_eta    = Var("userCand('l2').eta", float, doc = "eta of lepton 2"),
+        l2_phi    = Var("userCand('l2').phi", float, doc = "phi of lepton 2"),
+        l2_charge = Var("userCand('l2').charge", int, doc = "charge of lepton 2"),
+    )
+
 def addDileptonVertices(process, isMC):
 
     process.dimuonVtxProducer = cms.EDProducer('DimuonVertex',
@@ -470,10 +485,6 @@ def addDileptonVertices(process, isMC):
         preVtxSelection  = cms.string('charge() == 0 && mass < 2.0'),
         postVtxSelection  = cms.string('userFloat("vtx_normChi2") > 0.001'),
         beamSpot = cms.InputTag('offlineBeamSpot')
-#         preVtxSelection  = cms.string('abs(userCand("l1").vz - userCand("l2").vz) <= 1.'
-#                                       '&& userFloat("lep_deltaR") > 0.03'),
-#         postVtxSelection = cms.string('0 < userFloat("fitted_mass") && userFloat("fitted_mass") < 5.0'
-#                                       '&& userFloat("sv_prob") > 0.001')
     )
 
     process.dimuonTable = cms.EDProducer("SimpleCompositeCandidateFlatTableProducer",
@@ -483,22 +494,7 @@ def addDileptonVertices(process, isMC):
         doc  = cms.string("collection of dimuon vertices"),
         singleton = cms.bool(False), # the number of entries is variable
         extension = cms.bool(False), # this is the main table for the muons
-        variables = cms.PSet(CandVars,
-#               sv_chi2 = Var("userFloat('sv_chi2')", float, doc="Vtx fit probability"),
-              normChi2 = Var("userFloat('vtx_normChi2')", float, doc = "Vtx chi2 norm"),
-              vtx_x = Var("userFloat('vtx_x')", float, doc = "Vtx position in x"),
-              vtx_y = Var("userFloat('vtx_y')", float, doc = "Vtx position in y"),
-              vtx_z = Var("userFloat('vtx_z')", float, doc = "Vtx position in y"),
-              vtx_lxy = Var("userFloat('vtx_lxy')", float, doc = "Vtx 2d displacement from BS"),
-              l1_pt  = Var("userCand('l1').pt", float, doc = "pt of lepton 1"),
-              l1_eta = Var("userCand('l1').eta", float, doc = "eta of lepton 1"),
-              l1_phi = Var("userCand('l1').phi", float, doc = "phi of lepton 1"),
-              l1_charge = Var("userCand('l1').charge", int, doc = "charge of lepton 1"),
-              l2_pt  = Var("userCand('l2').pt", float, doc = "pt of lepton 2"),
-              l2_eta = Var("userCand('l2').eta", float, doc = "eta of lepton 2"),
-              l2_phi = Var("userCand('l2').phi", float, doc = "phi of lepton 2"),
-              l2_charge = Var("userCand('l2').charge", int, doc = "charge of lepton 2"),
-        )
+        variables = _dilepton_table_vars(),
     )
     
 
@@ -519,22 +515,7 @@ def addDileptonVertices(process, isMC):
         doc  = cms.string("collection of dimuon vertices from displaced muons"),
         singleton = cms.bool(False), # the number of entries is variable
         extension = cms.bool(False), # this is the main table for the muons
-        variables = cms.PSet(CandVars,
-#               sv_chi2 = Var("userFloat('sv_chi2')", float, doc="Vtx fit probability"),
-              normChi2 = Var("userFloat('vtx_normChi2')", float, doc = "Vtx chi2 norm"),
-              vtx_x = Var("userFloat('vtx_x')", float, doc = "Vtx position in x"),
-              vtx_y = Var("userFloat('vtx_y')", float, doc = "Vtx position in y"),
-              vtx_z = Var("userFloat('vtx_z')", float, doc = "Vtx position in y"),
-              vtx_lxy = Var("userFloat('vtx_lxy')", float, doc = "Vtx 2d displacement from BS"),
-              l1_pt  = Var("userCand('l1').pt", float, doc = "pt of lepton 1"),
-              l1_eta = Var("userCand('l1').eta", float, doc = "eta of lepton 1"),
-              l1_phi = Var("userCand('l1').phi", float, doc = "phi of lepton 1"),
-              l1_charge = Var("userCand('l1').charge", int, doc = "charge of lepton 1"),
-              l2_pt  = Var("userCand('l2').pt", float, doc = "pt of lepton 2"),
-              l2_eta = Var("userCand('l2').eta", float, doc = "eta of lepton 2"),
-              l2_phi = Var("userCand('l2').phi", float, doc = "phi of lepton 2"),
-              l2_charge = Var("userCand('l2').charge", int, doc = "charge of lepton 2"),
-        )
+        variables = _dilepton_table_vars(),
     )
 
 
@@ -548,7 +529,6 @@ def addDileptonVertices(process, isMC):
         beamSpot = cms.InputTag('offlineBeamSpot')
     )
 
-
     process.dieleTable = cms.EDProducer("SimpleCompositeCandidateFlatTableProducer",
         src = cms.InputTag("dieleVtxProducer"),
         cut = cms.string(""),
@@ -556,22 +536,7 @@ def addDileptonVertices(process, isMC):
         doc  = cms.string("collection of diele vertices"),
         singleton = cms.bool(False), # the number of entries is variable
         extension = cms.bool(False), # this is the main table for the muons
-        variables = cms.PSet(CandVars,
-#               sv_chi2 = Var("userFloat('sv_chi2')", float, doc="Vtx fit probability"),
-              normChi2 = Var("userFloat('vtx_normChi2')", float, doc = "Vtx chi2 norm"),
-              vtx_x = Var("userFloat('vtx_x')", float, doc = "Vtx position in x"),
-              vtx_y = Var("userFloat('vtx_y')", float, doc = "Vtx position in y"),
-              vtx_z = Var("userFloat('vtx_z')", float, doc = "Vtx position in y"),
-              vtx_lxy = Var("userFloat('vtx_lxy')", float, doc = "Vtx 2d displacement from BS"),
-              l1_pt  = Var("userCand('l1').pt", float, doc = "pt of lepton 1"),
-              l1_eta = Var("userCand('l1').eta", float, doc = "eta of lepton 1"),
-              l1_phi = Var("userCand('l1').phi", float, doc = "phi of lepton 1"),
-              l1_charge = Var("userCand('l1').charge", int, doc = "charge of lepton 1"),
-              l2_pt  = Var("userCand('l2').pt", float, doc = "pt of lepton 2"),
-              l2_eta = Var("userCand('l2').eta", float, doc = "eta of lepton 2"),
-              l2_phi = Var("userCand('l2').phi", float, doc = "phi of lepton 2"),
-              l2_charge = Var("userCand('l2').charge", int, doc = "charge of lepton 2"),
-        )
+        variables = _dilepton_table_vars(),
     )
 
 
@@ -590,10 +555,9 @@ def addDileptonVertices(process, isMC):
 
 
 
-
-# def customizeStau(process):
 def customizeStau(process, isCosmics=False):
 
+  ## MC vs data from the GlobalTag name (e.g. "..._mcRun3_...")
   isMC = False
   if '_mc' in process.GlobalTag.globaltag.value():
     isMC = True
@@ -608,53 +572,52 @@ def customizeStau(process, isCosmics=False):
   print ('isCosmics = ',isCosmics)
      
   useCHS = True
-  # customize stored objects
 
+  # customize stored objects
   ## for CHS
   process = customise_run3_jets(process)
   process = customize_process_and_associate(process, isMC, useCHSJets = useCHS, isCosmics = isCosmics)
 
-
-# #   ## for puppi tune v18
-# # #   from RecoBTag.ONNXRuntime.pfParticleNetFromMiniAODAK4_cff import _pfParticleNetFromMiniAODAK4PuppiCentralJetTagsAll as pfParticleNetFromMiniAODAK4PuppiCentralJetTagsAll
-# # #   from RecoBTag.ONNXRuntime.pfParticleNetFromMiniAODAK4_cff import _pfParticleNetFromMiniAODAK4PuppiForwardJetTagsAll as pfParticleNetFromMiniAODAK4PuppiForwardJetTagsAll
-# # #   from RecoBTag.ONNXRuntime.pfUnifiedParticleTransformerAK4_cff import _pfUnifiedParticleTransformerAK4JetTagsAll as pfUnifiedParticleTransformerAK4JetTagsAll
-# # #   
-# # #   btagDiscriminatorsAK4 = cms.PSet(
-# # #    names=cms.vstring(
-# # #     'pfDeepFlavourJetTags:probb',
-# # #     'pfDeepFlavourJetTags:probbb',
-# # #     'pfDeepFlavourJetTags:problepb',
-# # #     'pfDeepFlavourJetTags:probc',
-# # #     'pfDeepFlavourJetTags:probuds',
-# # #     'pfDeepFlavourJetTags:probg')
-# # #     + pfParticleNetFromMiniAODAK4PuppiCentralJetTagsAll
-# # #     + pfParticleNetFromMiniAODAK4PuppiForwardJetTagsAll
-# # #     + pfUnifiedParticleTransformerAK4JetTagsAll
-# # #   )
-# # # 
-# # #   process = puppiAK4METReclusterFromMiniAOD(process, runOnMC=True, useExistingWeights=False, btagDiscriminatorsAK4=btagDiscriminatorsAK4)
-# #   ## end for puppi tune v18
+#   ## for puppi tune v18
+# #   from RecoBTag.ONNXRuntime.pfParticleNetFromMiniAODAK4_cff import _pfParticleNetFromMiniAODAK4PuppiCentralJetTagsAll as pfParticleNetFromMiniAODAK4PuppiCentralJetTagsAll
+# #   from RecoBTag.ONNXRuntime.pfParticleNetFromMiniAODAK4_cff import _pfParticleNetFromMiniAODAK4PuppiForwardJetTagsAll as pfParticleNetFromMiniAODAK4PuppiForwardJetTagsAll
+# #   from RecoBTag.ONNXRuntime.pfUnifiedParticleTransformerAK4_cff import _pfUnifiedParticleTransformerAK4JetTagsAll as pfUnifiedParticleTransformerAK4JetTagsAll
 # #   
-# #   ## for any puppi
-# # # #   process = customize_process_and_associate(process, isMC, useCHSJets = False)
-# 
+# #   btagDiscriminatorsAK4 = cms.PSet(
+# #    names=cms.vstring(
+# #     'pfDeepFlavourJetTags:probb',
+# #     'pfDeepFlavourJetTags:probbb',
+# #     'pfDeepFlavourJetTags:problepb',
+# #     'pfDeepFlavourJetTags:probc',
+# #     'pfDeepFlavourJetTags:probuds',
+# #     'pfDeepFlavourJetTags:probg')
+# #     + pfParticleNetFromMiniAODAK4PuppiCentralJetTagsAll
+# #     + pfParticleNetFromMiniAODAK4PuppiForwardJetTagsAll
+# #     + pfUnifiedParticleTransformerAK4JetTagsAll
+# #   )
+# # 
+# #   process = puppiAK4METReclusterFromMiniAOD(process, runOnMC=True, useExistingWeights=False, btagDiscriminatorsAK4=btagDiscriminatorsAK4)
+#   ## end for puppi tune v18
+#   
+#   ## for any puppi
+# # #   process = customize_process_and_associate(process, isMC, useCHSJets = False)
 
 
-  ## btv custom
+  ## btv custom to add PF candidates constituents of jet
+  ## jet PF / GEN candidates, then the propagation of GEN muons and candidates to ECAL / MB2.
+  ## The order matters: the two propagation customisations use the tables created by the BTV one.
   process = BTVCustomNanoAODStaus(process, isMC)
   process = customTrajPropagation(process, isMC, isCosmics)
   process = customPFTrajPropagation(process, isMC)
   
-  ## for CHS and select cands
+  ## jet constituents taken from the CHS jets
   process.finalJetsAK4Constituents.src = cms.InputTag("finalJets")
-#   process.finalJetsAK4Constituents.cut = cms.string('(pt > 25) && (abs(eta) < 2.1)')
   process.customAK4ConstituentsTable.jets = cms.InputTag("finalJets")
-#   process.finalJets.cut = cms.string('(pt > 25) && (abs(eta) < 2.1)')
   
   ## add info on dilepton vertices, to study material interaction
   process = addDileptonVertices(process, isMC)
 
+  ## boosted taus: drop their tables and tighten the selection
   process.boostedTauTablesTask = cms.Task()
   process.boostedTauMCTask = cms.Task()
   process.finalBoostedTaus.cut = cms.string("pt > 25 && tauID(\'decayModeFindingNewDMs\') && (tauID(\'byVVLooseIsolationMVArun2DBoldDMwLT\') || tauID(\'byVVLooseIsolationMVArun2DBnewDMwLT\'))")

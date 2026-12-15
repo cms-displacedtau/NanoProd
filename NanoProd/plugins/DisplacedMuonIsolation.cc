@@ -1,3 +1,20 @@
+/*
+ * For every pat::Muon, computes custom isolation values.
+ * Track based isolation (sum of track pT in a cone with radius between minDeltaR < dR <= maxDeltaR):
+ *    isoNewTk            : dR from eta/phi at the vertex, but counting only tracks that
+ *                          could be propagated to the ECAL
+ *    isoNewDR            : dR computed between muon and tracks both propagated to the ECAL surface
+ *    isoNewDRDz0p2       : as isoNewDR, plus |dz(mu, trk)| < 0.2 cm
+ *    isoNewDRDz0p2Dxy0p1 : as isoNewDRDz0p2, plus |dxy(trk, beamspot)| < 0.1 cm
+ * Tracks are pre-selected with pT > minTrkPt, |dz(mu, trk)| < deltaZ, |dxy(trk, BS)| < deltaDxy.
+ * All outputs are edm::ValueMap<float> keyed on the input muon collection.
+ * Also, propagates the muon trajectory to ECAL surface and MB2.
+ * Computes quantities used for cosmic rejection (see Brandi's studies), related to segments in the chambers matched to the muon:
+ *   - sumSegX/Y/Z : SUM of the global positions of those segments (divide by nSeg for the average)
+ *   - nSeg        : number of segments summed
+ */
+
+
 #include <memory>
 #include <cmath>
 
@@ -29,38 +46,34 @@
 #include "Geometry/CommonDetUnit/interface/GlobalTrackingGeometry.h"
 #include "Geometry/Records/interface/GlobalTrackingGeometryRecord.h"
 
-constexpr float epsilon = 0.001;
-/** Hard-wired numbers defining the surfaces on which the crystal front faces lie. */
-// https://github.com/cms-sw/cmssw/blob/6cad17bc389ac53d9b2193d99f5a76713a7a99f4/RecoEgamma/EgammaPhotonAlgos/src/ConversionTrackEcalImpactPoint.cc#L73-L82
-constexpr float barrelRadius = 129.f;       // p81, p50, ECAL TDR
-constexpr float barrelHalfLength = 270.9f;  // p81, p50, ECAL TDR
-constexpr float endcapRadius = 171.1f;      // fig 3.26, p81, ECAL TDR
-constexpr float endcapZ = 320.5f;           // fig 3.26, p81, ECAL TDR
+#include "UtilsEcalSurface.h"
 
 
+// ECAL surfaces
 static BoundCylinder* initBarrel() {
   Surface::RotationType rot;  // unit rotation matrix
 
   return new Cylinder(
-      barrelRadius,
+      ecal_barrelRadius,
       Surface::PositionType(0, 0, 0),
       rot,
-      new SimpleCylinderBounds(barrelRadius - epsilon, barrelRadius + epsilon, -barrelHalfLength, barrelHalfLength));
+      new SimpleCylinderBounds(ecal_barrelRadius - epsilon, ecal_barrelRadius + epsilon, -ecal_barrelHalfLength, ecal_barrelHalfLength));
 }
 
 static BoundDisk* initNegativeEcalEndcap() {
   Surface::RotationType rot;  // unit rotation matrix
-  return new BoundDisk(Surface::PositionType(0, 0, -endcapZ), 
+  return new BoundDisk(Surface::PositionType(0, 0, -ecal_endcapZ), 
                        rot, 
-                       new SimpleDiskBounds(0, endcapRadius, -epsilon, epsilon));
+                       new SimpleDiskBounds(0, ecal_endcapRadius, -epsilon, epsilon));
 }      
 
 static BoundDisk* initPositiveEcalEndcap() {
   Surface::RotationType rot;  // unit rotation matrix
-  return new BoundDisk(Surface::PositionType(0, 0, endcapZ), 
+  return new BoundDisk(Surface::PositionType(0, 0, ecal_endcapZ), 
                        rot, 
-                       new SimpleDiskBounds(0, endcapRadius, -epsilon, epsilon));
+                       new SimpleDiskBounds(0, ecal_endcapRadius, -epsilon, epsilon));
 }      
+
 
 template<typename T>
 void putValueMap(edm::Event& event,
@@ -103,7 +116,8 @@ private:
 
     edm::EDGetTokenT<DTRecSegment4DCollection>  dtSegmentToken_;
     edm::EDGetTokenT<CSCSegmentCollection>      cscSegmentToken_;
- 
+
+    // isolation cuts
     float theDiff_z_;
     float theDiff_r_;
     float theDR_Max_;  
@@ -123,10 +137,11 @@ private:
       float pz_at_mb2 = -9999.f;
     };
 
+    // segments in the chambers matched to the muon.
     struct MuonSegmentPosition {
-      float avg_x = 0.f;
-      float avg_y = 0.f;
-      float avg_z = 0.f;
+      float sum_x = 0.f;
+      float sum_y = 0.f;
+      float sum_z = 0.f;
       int n_segments = 0;
     };
 
@@ -194,6 +209,7 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
     bFieldHandle = setup.getHandle(idealMagneticFieldRecordToken_);
     const MagneticField* bField = bFieldHandle.product();
 
+    // standard muon propagator 
     auto const st2prop = st2propSetup_.init(setup);
     geometry_ = setup.getHandle(trackingGeomToken_);
 
@@ -202,8 +218,17 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
     edm::Handle<CSCSegmentCollection> cscSegmentsH;
     event.getByToken(cscSegmentToken_, cscSegmentsH);
 
+    // to define the custom isolation, the muon trajectory is propagated to the ECAL surface
+    // and the pt those tracks whose traj, propagated to the ECAL surface, is within a dR cone from the 
+    // muon one is summed.
+    // so here we define the various propagators that we need:
+    // arguments are (direction, mass, field, maxDPhi, useRungeKutta, ptMin, useOldAnalPropLogic)
+    //  - muon hypothesis for the muon itself
+    //  - pion hypothesis for the isolation tracks, with maxDPhi = 6 (default 1.6) so that low-pT tracks
+    //    that curl a lot are still propagated
+    //  - same, with Runge-Kutta stepping (slower), used as fallback when the analytic propagation fails
     PropagatorWithMaterial forwardPropagatorECAL(alongMomentum, 0.1057, bField); // muon mass
-    PropagatorWithMaterial forwardPropagatorECALpion(alongMomentum, 0.139 , bField, 6, false, -1, true); // pion mass
+    PropagatorWithMaterial forwardPropagatorECALpion(alongMomentum, 0.139 , bField, 6, false, -1, true);  // pion mass, larger deltaPhi allowed
     PropagatorWithMaterial forwardPropagatorECALpionRK(alongMomentum, 0.139 , bField, 6, true, -1, true); // pion mass
 
     const TransientTrackBuilder* theTTBuilder = &setup.getData(ttkToken_);
@@ -241,10 +266,15 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
       MuonPropagationState muState;
       MuonSegmentPosition muSegPos;
 
+      // segments in the chambers matched to this muon
+      // can be improved: this takes ALL segments in the matched chamber, not only the ones matched to
+      // the muon (chamberMatch.segmentMatches), so segments from other particles or noise in
+      // the same chamber are included too.
       if (mu.isMatchesValid()) {
         for (const auto& chamberMatch : mu.matches()) {
           if (chamberMatch.segmentMatches.empty()) continue;
 
+          // first look at DT chambers 
           if (chamberMatch.detector() == MuonSubdetId::DT && dtSegmentsH.isValid()) {
             DTChamberId matchChamber(chamberMatch.id.rawId());
             for (auto seg = dtSegmentsH->begin(); seg != dtSegmentsH->end(); ++seg) {
@@ -255,17 +285,18 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
                 const GeomDet* det = geometry_->idToDet(seg_id);
                 if (!det) continue;
                 const GlobalPoint gpos = det->surface().toGlobal(seg->localPosition());
-//                 std::cout << " DT segment: gpos x/y/z "
-//                           << gpos.x() << " / " << gpos.y() << " / " << gpos.z()
-//                           << std::endl;
-                muSegPos.avg_x      += gpos.x();
-                muSegPos.avg_y      += gpos.y();
-                muSegPos.avg_z      += gpos.z();
+                // std::cout << " DT segment: gpos x/y/z "
+                //           << gpos.x() << " / " << gpos.y() << " / " << gpos.z()
+                //           << std::endl;
+                muSegPos.sum_x      += gpos.x();
+                muSegPos.sum_y      += gpos.y();
+                muSegPos.sum_z      += gpos.z();
                 muSegPos.n_segments += 1;
               }
             }
           }
 
+          // first look at CSC chambers 
           else if (chamberMatch.detector() == MuonSubdetId::CSC && cscSegmentsH.isValid()) {
             CSCDetId matchChamber(chamberMatch.id.rawId());
             for (auto seg = cscSegmentsH->begin(); seg != cscSegmentsH->end(); ++seg) {
@@ -276,12 +307,12 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
                 const GeomDet* det = geometry_->idToDet(seg_id);
                 if (!det) continue;
                 const GlobalPoint gpos = det->surface().toGlobal(seg->localPosition());
-//                 std::cout << " CSC segment: gpos x / y / z "
-//                         << gpos.x() << " / " << gpos.y() << " / " << gpos.z()
-//                         << std::endl;
-                muSegPos.avg_x     += gpos.x();
-                muSegPos.avg_y     += gpos.y();
-                muSegPos.avg_z     += gpos.z();
+                //  std::cout << " CSC segment: gpos x / y / z "
+                //            << gpos.x() << " / " << gpos.y() << " / " << gpos.z()
+                //            << std::endl;
+                muSegPos.sum_x     += gpos.x();
+                muSegPos.sum_y     += gpos.y();
+                muSegPos.sum_z     += gpos.z();
                 muSegPos.n_segments += 1;
               }  
             }
@@ -289,7 +320,8 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
         } // end loop on chamberMatches
       } // end if isMatchesValid
       
-      // reset iso variable
+      // reset iso variable for this muon
+      // NOTE: they are set to 0, so a muon whose ECAL propagation fails gets iso = 0
       my_iso_newTk = 0;
       my_iso_newDR = 0;
       my_iso_newDR_dz0p2 = 0;
@@ -316,10 +348,10 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
       else noTrack = true;
       
       if (!noTrack ){
-
         reco::TransientTrack muTransientTrack = theTTBuilder->build(muonTrack);      
         if (muTransientTrack.isValid()) {
           FreeTrajectoryState innerMuTSOS = muTransientTrack.initialFreeState();
+          // propagate to the ECAL barrel; if that fails or has eta in endcap, use the endcap disk on the muon's side
           TrajectoryStateOnSurface stateAtECAL_ = forwardPropagatorECAL.propagate(innerMuTSOS, barrel());
           if (!stateAtECAL_.isValid() || (std::abs(stateAtECAL_.globalPosition().eta()) > 1.479f)) {
              if (mu.eta() > 0.) {
@@ -335,15 +367,16 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
             // loop on tracks to build the isolation
             for (const auto& itrack : *isoTracks) {
             
+              // track selection for iso computation
               if (itrack.pt() < thePt_Min_) 
                 continue;
 
               float trk_dxy = std::abs(itrack.dxy(bsPosition));
-
               if (std::abs(mu.vz() - itrack.vz()) > theDiff_z_ || trk_dxy > theDiff_r_)
                 continue;
       
               // project track to ECAL
+              // first try barrel, then endcap, then try again barrel with RK option if previous ones fail
               const reco::TransientTrack trkTransientTrack(itrack, bField);
               if (!trkTransientTrack.isValid()) continue;
               FreeTrajectoryState trackTSOS = trkTransientTrack.initialFreeState();
@@ -401,9 +434,9 @@ void DisplacedMuonIsolation::produce(edm::Event& event, const edm::EventSetup& s
       v_px_mb2[muIndex]   = muState.px_at_mb2;
       v_py_mb2[muIndex]   = muState.py_at_mb2;
       v_pz_mb2[muIndex]   = muState.pz_at_mb2;
-      v_seg_x[muIndex]    = muSegPos.avg_x;
-      v_seg_y[muIndex]    = muSegPos.avg_y;
-      v_seg_z[muIndex]    = muSegPos.avg_z;
+      v_seg_x[muIndex]    = muSegPos.sum_x;
+      v_seg_y[muIndex]    = muSegPos.sum_y;
+      v_seg_z[muIndex]    = muSegPos.sum_z;
       v_n_seg[muIndex]    = muSegPos.n_segments;
     } // end loop on muons 
 
