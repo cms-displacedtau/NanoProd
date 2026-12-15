@@ -1,11 +1,21 @@
 cmsswPython: RunKit/nanoProdWrapper.py
 params:
+  ## location of the customisation function
+  ## the file name should be be listed below in the "filesToTransfer" parameters
   customise: NanoProd/NanoProd/customizeStau.customizeStau
   outputs:
     - file: nano.root
-      crabOutput: 'T3_US_FNALLPC:/store/user/lpcdisptau/displacedTaus/nanoprod/Run3_Summer22_chs_AK4PFCands_v10' #TT2_CH_CERN:/store/user/fiorendi/displacedTaus/Run3_Summer22_chs_AK4PFCands_newHPS_v3
-      finalOutput: 'T3_US_FNALLPC:/store/user/lpcdisptau/displacedTaus/nanoprod/summary/Run3_Summer22_chs_AK4PFCands_v10' #T2_CH_CERN:/store/user/fiorendi/displacedTaus/Run3_Summer22_chs_AK4PFCands_newHPS_v3 #     
-      skimCfg: skim_stau_mutau_tautau.yaml
+      ## where the output files from the crab job will be stored.
+      ## currently storing on FNAL EOS lpcdisptau space:
+      ## in case you want to store on lxplus eos, use T2_CH_CERN:/store/user/username/XXX/XXX
+      crabOutput: 'T3_US_FNALLPC:/store/user/lpcdisptau/displacedTaus/nanoprod/Run3_Summer22_chs_AK4PFCands_v22' 
+      ## where the output files from the merging job (post-crab, run on condor) job will be stored
+      ## notice the "/summary"
+      ## once the merging job finishes successfully, individual files from the previous step are deleted
+      finalOutput: 'T3_US_FNALLPC:/store/user/lpcdisptau/displacedTaus/nanoprod/summary/Run3_Summer22_chs_AK4PFCands_v22'      
+      ## file where the skimming process is configured. It is in the NanoProd/config folder
+      ## the same file should be listed below in the "filesToTransfer" parameters
+      skimCfg: skim_stau_mutau_tautau_noHLT.yaml
       skimSetup: skim
       skimSetupFailed: skim_failed
   maxEvents: -1
@@ -18,7 +28,7 @@ filesToTransfer:
   - RunKit/skim_tree.py
   - RunKit/run_tools.py
   - RunKit/grid_tools.py
-  - NanoProd/config/skim_stau_mutau_tautau.yaml
+  - NanoProd/config/skim_stau_mutau_tautau_noHLT.yaml
   - NanoProd/python/customizeStau.py
   - NanoProd/data/particlenet_v1_a27159734e304ea4b7f9e0042baa9e22.pb
   - data
@@ -27,8 +37,9 @@ numCores: 1
 inputDBS: global
 allowNonValid: False
 dryrun: False
+## maximum number of times that the crab job will be resubmitted before calling it done/failed
 maxRecoveryCount: 4
-updateInterval: 60
+updateInterval: 60 ##[minutes]
 maxNumberOfActiveCrabTasks: 100
 localProcessing:
   lawTask: ProdTask
@@ -37,9 +48,13 @@ localProcessing:
   requirements: TARGET.OpSysAndVer =?= "AlmaLinux9"
   maxParallelJobs: 1000
   maxRuntime: 48 # hours
-targetOutputFileSize: 2048 # MiB
+targetOutputFileSize: 512 # MiB, target size of each nano file after the postProcessing
 renewKerberosTicket: True
-htmlReport: 'T3_CH_CERNBOX:/store/user/fiorendi/www/displaced_taus/report_Run3_Summer22_chs_AK4PFCands_v10' #T3_CH_CERNBOX:/store/user/username/www/XXX
+## location of the html report, will create a web page with the status of the ongoing taks
+## see for example https://fiorendi.web.cern.ch/displaced_taus/report_Run3_Summer22_chs_AK4PFCands_v22/
+## follow the same folder structure as in the example
+## T3_CH_CERNBOX:/store/user/username/www/XXX
+htmlReport: 'T3_CH_CERNBOX:/store/user/fiorendi/www/displaced_taus/report_Run3_Summer22_chs_AK4PFCands_v22' 
 whitelistFinalRecovery:
   - T1_DE_KIT
   - T1_US_FNAL

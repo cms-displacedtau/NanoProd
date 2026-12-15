@@ -1,0 +1,51 @@
+skim:
+  input_tree: Events
+  other_trees:
+    - LuminosityBlocks
+    - Runs
+  sel_ref: selection
+  column_filters:
+    - drop ^(n|)boostedTau(_.*|)$
+    - drop ^(n|)SoftActivityJet(.*|)$
+    - drop ^(n|)IsoTrack(_.*|)$
+    - drop ^(n|)GenIsolatedPhoton(_.*|)$
+    - drop ^(n|)GenProton(_.*|)$
+    - drop ^(n|)GenDressedLepton(_.*|)$
+    - drop ^(n|)GenIsolatedPhoton(_.*|)$
+    - drop ^(n|)Proton(_.*|)$
+    - drop ^(n|)PPSLocalTrack(_.*|)$
+    - drop ^(n|)FatJet(_.*|)$
+    - drop ^(n|)LowPtElectron(_.*|)$
+    - drop .*FivePFJet.*
+    - drop .*QuadPFJet1.*
+    - drop ^HTXS_.*
+    - drop ^.*_btagUPar.*
+    - drop ^.*_probDM1UParT.*
+    - drop ^.*Upsilon.*
+    - drop ^.*Calibration.*
+    - drop ^.*Scouting.*
+    
+
+skim_failed:
+  input_tree: Events
+  output_tree: EventsNotSelected
+  sel_ref: selection
+  invert_sel: true
+  column_filters:
+    - drop ^.*$
+    - keep run
+    - keep luminosityBlock
+    - keep event
+    - keep genWeight
+    - keep ^Pileup_(nPU|nTrueInt)$
+    - keep ^(n|)LHE.*$
+    - keep ^(n|)GenPart(_.*|)$
+    - keep ^(n|)GenVisTau(_.*|)$
+    - drop ^HTXS_.*$
+    - keep ^Generator_.*$
+
+
+selection: "
+  return true;
+  
+"  

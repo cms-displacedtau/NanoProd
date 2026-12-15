@@ -1,0 +1,131 @@
+skim:
+  input_tree: Events
+  other_trees:
+    - LuminosityBlocks
+    - Runs
+  sel_ref: selection
+  column_filters:
+    - drop ^(n|)boostedTau(_.*|)$
+    - drop ^(n|)SoftActivityJet(.*|)$
+    - drop ^(n|)IsoTrack(_.*|)$
+    - drop ^(n|)GenIsolatedPhoton(_.*|)$
+    - drop ^(n|)GenProton(_.*|)$
+    - drop ^(n|)GenDressedLepton(_.*|)$
+    - drop ^(n|)GenIsolatedPhoton(_.*|)$
+    - drop ^(n|)Proton(_.*|)$
+    - drop ^(n|)PPSLocalTrack(_.*|)$
+    - drop ^(n|)FatJet(_.*|)$
+    - drop ^(n|)LowPtElectron(_.*|)$
+    - drop ^HLT_Rsq.*$
+    - drop ^HLT_DoublePhoton.*$
+    - drop ^HLT_DoubleMu.*$
+    - drop ^HLT_DoubleL2Mu.*
+    - drop ^HLT_DoubleEle.*
+    - drop ^HLT_BTag.*
+    - drop ^HLT_Mu8_IP.*
+    - drop ^HLT_Mu9_IP.*
+    - drop ^HLT_Mu12_IP.*
+    - drop ^HLT_Mu12_IP.*
+    - drop ^HLT_L1.*
+    - drop ^HLT_Mu23_TrkIsoVVL_Ele12_.*
+    - drop ^HLT_Mu10_TrkIsoVVL_DiPFJet.*
+    - drop .*FivePFJet.*
+    - drop .*QuadPFJet1.*
+    - drop ^HTXS_.*
+    - drop ^.*_btagUPar.*
+    - drop ^.*_probDM1UParT.*
+    - drop ^.*Upsilon.*
+    - drop ^HLT_Uncorrected.*
+    - drop ^HLT_Dimuon.*
+    - drop ^HLT_CDC.*
+    - drop ^HLT_QuadPFJet.*
+    - drop ^.*Calibration.*
+    - drop ^.*Scouting.*
+    - drop ^.*LastCollisionInTrain.*
+    - drop ^HLT_Mu12_.*
+    - drop ^HLT_Mu19_.*
+    - drop ^HLT_*.PFBTag.*$
+    - drop ^HLT_Mu3_.*$
+    - drop ^HLT_Diphoton.*$
+    - drop ^HLT_IsoMu24_TwoProngs.*
+    - drop ^HLT.*_Ele.*_Ele.*
+    - drop ^HLT.*ExpressMuons.*
+    - drop ^HLT.*DiSC.*
+    - drop ^HLT.*DiEle.*
+    - drop ^HLT.*Dimuon.*
+    - drop ^HLT.*Beamspot.*
+    - drop ^HLT.*Fwd.*
+    - drop ^HLT.*Quad.*
+    - drop ^HLT.*Five.*
+    - drop ^HLT.*Triple.*
+    - drop ^HLT.*ZeroBias.*
+    - drop ^HLT.*SoftDrop.*
+    - drop ^HLT.*_Tau3Mu.*
+    - drop ^HLT.*_Mu.*_TkMu.*
+    - drop ^HLT.*Delay.*
+    - drop ^HLT.*Btag.*
+    - drop ^HLT.*BTag.*    
+    - drop ^HLT.*Mu.*Ele*    
+    
+
+skim_failed:
+  input_tree: Events
+  output_tree: EventsNotSelected
+  sel_ref: selection
+  invert_sel: true
+  column_filters:
+    - drop ^.*$
+    - keep run
+    - keep luminosityBlock
+    - keep event
+    - keep genWeight
+    - keep ^Pileup_(nPU|nTrueInt)$
+    - keep ^(n|)LHE.*$
+    - keep ^(n|)GenPart(_.*|)$
+    - keep ^(n|)GenVisTau(_.*|)$
+    - drop ^HTXS_.*$
+    - keep ^Generator_.*$
+
+
+selection: "
+  auto jet_base_sel = Jet_pt > 20 && (abs(Jet_eta) < 2.4);
+  int n_jets = Jet_pt[jet_base_sel].size();
+
+  auto ele_base_sel = Electron_pt > 15 && (abs(Electron_eta) < 2.5 || abs(Electron_eta+Electron_deltaEtaSC) < 2.5);
+  int n_electrons = Electron_pt[ele_base_sel].size();
+
+  auto dis_muon_base_sel = DisMuon_pt > 20 && abs(DisMuon_eta) < 2.4 ;
+  int n_dis_muons = DisMuon_pt[dis_muon_base_sel].size();
+
+  auto tau_base_sel = Tau_pt > 20 && abs(Tau_eta) < 2.1;
+  auto tau_deepTau_v2p5_sel = Tau_rawDeepTau2018v2p5VSmu > 0.05 && Tau_idDeepTau2018v2p5VSjet > 0 && Tau_idDeepTau2018v2p5VSe > 0;
+  auto tau_pnet_sel = Tau_rawPNetVSjet > 0.05 && Tau_rawPNetVSe > 0.05 && Tau_rawPNetVSmu > 0.05;
+  auto tau_upart_sel = Tau_rawUParTVSjet > 0.05 && Tau_rawUParTVSe > 0.05 && Tau_rawUParTVSmu > 0.05;
+  auto tau_sel = tau_base_sel && (tau_deepTau_v2p5_sel || tau_pnet_sel || tau_upart_sel);
+  int n_taus = Tau_pt[tau_base_sel].size();
+  
+  auto prompt_muon_base_sel = Muon_pt > 24 && abs(Muon_eta) < 2.4;
+  auto prompt_muon_id_sel = Muon_tightId || Muon_mediumId || Muon_mediumPromptId || Muon_highPtId || Muon_mvaMuID_WP >= 1 || Muon_miniIsoId >= 2;
+  auto prompt_muon_iso_sel = Muon_pfRelIso04_all < 0.5 || Muon_pfRelIso03_all < 0.5 || Muon_tkRelIso < 0.5 || Muon_miniPFRelIso_all < 0.5;
+  auto prompt_muon_sel = prompt_muon_base_sel && prompt_muon_id_sel && prompt_muon_iso_sel;
+  int n_prompt_muons = Muon_pt[prompt_muon_sel].size();
+  
+  auto two_jets = n_jets >=2;
+  auto one_jet = n_jets >=1;
+  auto one_ele = n_electrons >=1;
+  auto one_dis_mu = n_dis_muons >=1;
+  auto one_tau = n_taus >=1;
+  auto one_prompt_mu = n_prompt_muons >=1;
+  
+  
+  if (((one_jet && one_dis_mu) || (one_jet && one_prompt_mu) || (one_tau && one_prompt_mu)))  return true;
+  
+  return false;
+  
+" 
+
+
+
+#   auto dis_muon_id_sel = DisMuon_mediumId ;
+#   int n_dis_muons = DisMuon_pt[dis_muon_base_sel && dis_muon_id_sel].size();
+ 
